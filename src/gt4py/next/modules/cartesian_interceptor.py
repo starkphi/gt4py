@@ -33,6 +33,7 @@ from gt4py.next.modules.translator import (
 )
 from gt4py.next.iterator.transforms.map_dict import map_dict as _MAP_DICT
 from gt4py.next.iterator import ir
+from gt4py.next.otf import workflow as _otf_workflow
 
 # Module-level global used to communicate symbolic_domain_sizes to the DaCe backend's
 # apply_fieldview_transforms at compile time. This works across threads because:
@@ -154,30 +155,34 @@ def _tc_source_hash() -> str:
     return h.hexdigest()
 
 
-def _with_structured_translation_cache(backend, sds: dict, program_name: str):
-    """Return `backend` with a persistent, sds-aware translation cache in front of its gtfn translation step."""
-    import dataclasses
-
+def _structured_translation_cache(translation_step, sds: dict):
+    """Wrap a gtfn translation step in a persistent, sds-aware translation cache (merge-test-main: main's toolchain
+    builders take the step through `make_gtfn_toolchain(translation=...)`, and CachedStep keys on fingerprinters)."""
     from gt4py._core import filecache
     from gt4py.eve import utils as eve_utils
-    from gt4py.next import config as _cfg
-    from gt4py.next.otf import stages as _stages, workflow as _wf
+    from gt4py.next import config as _cfg, fingerprinting as _fp
 
     env = tuple(sorted((k, v) for k, v in os.environ.items()
                        if (k.startswith("GT4PY_") or k.startswith("USE_STRUCTURED")) and k not in _TC_ENV_EXCLUDE))
     extra = eve_utils.content_hash((_tc_canon(sds), env, _tc_source_hash()))
-    cache = filecache.FileCache(str(_cfg.BUILD_CACHE_DIR / "structured_translation_cache"))
 
-    def key(program_def) -> str:
-        k = _stages.fingerprint_compilable_program(program_def) + "_" + extra
-        _TC_STATS["hit" if k in cache else "miss"] += 1
-        return k
+    def input_fingerprint(program_def) -> str:
+        return _fp.strict_fingerprinter(program_def) + "_" + extra
 
-    executor = backend.executor
-    assert isinstance(executor, _wf.CachedStep), type(executor)
-    otf = executor.step
-    otf = otf.replace(translation=_wf.CachedStep(otf.translation, hash_function=key, cache=cache))
-    return dataclasses.replace(backend, executor=_wf.CachedStep(otf, hash_function=executor.hash_function))
+    return _CountingCachedStep(
+        step=translation_step,
+        input_fingerprinter=input_fingerprint,
+        step_fingerprinter=_fp.lenient_fingerprinter,
+        cache=filecache.FileCache(str(_cfg.BUILD_CACHE_DIR / "structured_translation_cache")),
+    )
+
+
+class _CountingCachedStep(_otf_workflow.CachedStep):
+    """CachedStep that counts translation-cache hits/misses for the timing report."""
+
+    def __call__(self, inp):
+        _TC_STATS["hit" if self.cache_key(inp) in self.cache else "miss"] += 1
+        return super().__call__(inp)
 
 
 def _report_timing() -> None:
@@ -1555,15 +1560,15 @@ class GenericStructuredWrapper:
             # (#2808). `self._backend_factory` is ignored on the gtfn path; sds travels in the translation step.
             from gt4py.next.program_processors.runners import gtfn as _gtfn_runner
 
+            def _translation(cfg, _sds=sds):
+                step = _gtfn_runner.make_gtfn_translation(cfg, symbolic_domain_sizes=_sds)
+                return _structured_translation_cache(step, _sds) if _TRANSLATION_CACHE_ON else step
+
             structured_backend = _gtfn_runner.make_gtfn_toolchain(
                 _gtfn_runner.GTFNConfig(gpu=self._use_gpu, cached_translation=False),
                 name_postfix="_structured",
-                translation=functools.partial(
-                    _gtfn_runner.make_gtfn_translation, symbolic_domain_sizes=sds
-                ),
+                translation=_translation,
             )
-            if _TRANSLATION_CACHE_ON:
-                structured_backend = _with_structured_translation_cache(structured_backend, sds, self.operator_name)
         # Store sds so __call__ can re-set the ContextVar at DaCe pool-thread compile time.
         self._sds_cache[cache_key] = sds
         from gt4py.next.program_processors.program_setup_utils import setup_program as _setup
