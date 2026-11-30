@@ -222,36 +222,43 @@ class SymbolicDomain:
                 new_dim = connectivity_type.codomain
                 assert new_dim not in new_ranges or old_dim == new_dim
 
-                # If the new_dim is not in symbolic_domain_sizes, try to compute it from the connectivity
-                if symbolic_domain_sizes is None or new_dim.value not in symbolic_domain_sizes:
-                    # Try to extract the size from the offset provider itself
-                    offset_name = off.value if isinstance(off, itir.OffsetLiteral) else None
-                    if offset_name and common.is_offset_provider(offset_provider):
-                        provider = offset_provider.get(offset_name)
-                        if provider is not None and common.is_neighbor_connectivity(provider):
-                            # Extract codomain size from the connectivity array
-                            max_neighbor = int(provider.ndarray.max())  # type: ignore[attr-defined]
-                            # ensure the dict exists before assigning
-                            if symbolic_domain_sizes is None:
-                                symbolic_domain_sizes = {}
-                            symbolic_domain_sizes[new_dim.value] = im.literal(
-                                str(max_neighbor + 1), builtins.INTEGER_INDEX_BUILTIN
-                            )
-
-                    # If still not found, skip this translation - return unchanged domain
-                    if symbolic_domain_sizes is None or new_dim.value not in symbolic_domain_sizes:
-                        return self
-
+                provider = (
+                    offset_provider.get(off.value)
+                    if common.is_offset_provider(offset_provider)
+                    else None
+                )
+                has_table = provider is not None and common.is_neighbor_connectivity(provider)
+                old_range = new_ranges[old_dim]
                 if symbolic_domain_sizes is not None and new_dim.value in symbolic_domain_sizes:
                     new_range = SymbolicRange(
                         im.literal(str(0), builtins.INTEGER_INDEX_BUILTIN),
                         im.ensure_expr(symbolic_domain_sizes[new_dim.value]),
                     )
-                else:
-                    assert common.is_offset_provider(offset_provider)
-                    new_range = _unstructured_translate_range_statically(
-                        new_ranges[old_dim], off.value, val, offset_provider, self.as_expr()
+                elif (
+                    has_table
+                    and isinstance(old_range.start, itir.Literal)
+                    and isinstance(old_range.stop, itir.Literal)
+                ):
+                    # static bounds: the accessed neighbours (as upstream)
+                    new_range = (
+                        SymbolicRange(
+                            im.literal(str(0), builtins.INTEGER_INDEX_BUILTIN),
+                            im.literal(str(0), builtins.INTEGER_INDEX_BUILTIN),
+                        )
+                        if old_range.empty()
+                        else _unstructured_translate_range_statically(
+                            old_range, off.value, val, offset_provider, self.as_expr()
+                        )
                     )
+                elif has_table:
+                    # symbolic bounds, no size given: the whole codomain of the connectivity
+                    max_neighbor = int(provider.ndarray.max())  # type: ignore[union-attr]
+                    new_range = SymbolicRange(
+                        im.literal(str(0), builtins.INTEGER_INDEX_BUILTIN),
+                        im.literal(str(max_neighbor + 1), builtins.INTEGER_INDEX_BUILTIN),
+                    )
+                else:
+                    return self  # no size, no table: leave the domain unchanged
 
                 new_ranges = dict(
                     (dim, range_) if dim != old_dim else (new_dim, new_range)

@@ -59,8 +59,12 @@ def test_domain_op_preconditions():
         grid_type=common.GridType.CARTESIAN,
         ranges={J: domain_utils.SymbolicRange(5, 15)},
     )
-    with pytest.raises(AssertionError):
-        domain_utils._reduce_domains(domain_a, domain_b, range_reduce_op=domain_utils._range_union)
+    # structured_global: domains with different dimensions are promoted to the union of their
+    # dimensions (upstream asserts equal dimensions)
+    reduced = domain_utils._reduce_domains(
+        domain_a, domain_b, range_reduce_op=domain_utils._range_union
+    )
+    assert set(reduced.ranges.keys()) == {I, J}
     domain_c = domain_utils.SymbolicDomain(
         grid_type=common.GridType.UNSTRUCTURED, ranges={I: domain_utils.SymbolicRange(0, 10)}
     )

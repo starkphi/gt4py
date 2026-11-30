@@ -68,6 +68,16 @@ def _numeric_constant_value(node: ir.Node) -> int | float | None:
     return None
 
 
+def _typed_constant_value(node: ir.Literal | ir.OffsetLiteral):
+    """Value of a literal with its numpy type kept (OffsetLiteral: plain int), or None."""
+    if isinstance(node, ir.OffsetLiteral):
+        return node.value if isinstance(node.value, int) else None
+    try:
+        return ir_misc.value_from_literal(node)
+    except ValueError:
+        return None
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ConstantFolding(
     fixed_point_transformation.CombinedFixedPointTransform, eve.PreserveLocationVisitor
@@ -233,7 +243,12 @@ class ConstantFolding(
             try:
                 if node.fun.id in builtins.ARITHMETIC_BUILTINS:
                     fun = getattr(embedded, str(node.fun.id))
-                    arg_values = [_numeric_constant_value(arg) for arg in node.args]
+                    # Literals keep their numpy type (as upstream), so `int32 + int32` folds to an int32
+                    # literal; `_numeric_constant_value`'s `.item()` would turn the result into int64.
+                    arg_values = [
+                        _typed_constant_value(arg)  # type: ignore[arg-type] # Literal | OffsetLiteral, see above
+                        for arg in node.args
+                    ]
                     if any(value is None for value in arg_values):
                         return None
                     return im.literal_from_value(fun(*arg_values))
