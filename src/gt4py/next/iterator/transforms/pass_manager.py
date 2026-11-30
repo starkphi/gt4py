@@ -605,6 +605,12 @@ def apply_common_transforms(
         allow_uninferred=True,
     )
     ir = prune_empty_concat_where.prune_empty_concat_where(ir)
+    # Structured: one SetAt per Kolor for temporaries (no hull over Kolors / branches).
+    from gt4py.next.iterator.transforms import kolor_split_tmps
+
+    ir = kolor_split_tmps.apply(
+        ir, offset_provider=offset_provider, symbolic_domain_sizes=symbolic_domain_sizes
+    )
     _print_ir_block("=== GTIR END ===", ir, enabled=print_ir)
 
     assert isinstance(ir, itir.Program)
