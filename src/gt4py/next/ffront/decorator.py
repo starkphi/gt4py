@@ -359,6 +359,15 @@ class Program(_CompilableGTEntryPointMixin[ffront_stages.DSLProgramDef]):
             offset_provider = {}
         enable_jit = self.compilation_options.enable_jit if enable_jit is None else enable_jit
 
+        params = self.past_stage.past_node.type.definition.pos_or_kw_args
+        args = tuple(
+            _weak_scalar_to_declared(a, t) for a, t in zip(args, params.values(), strict=False)
+        ) + tuple(args[len(params) :])
+        kwargs = {
+            k: _weak_scalar_to_declared(v, params[k]) if k in params else v
+            for k, v in kwargs.items()
+        }
+
         with program_call_context(
             program=self,
             args=args,
@@ -386,6 +395,23 @@ class Program(_CompilableGTEntryPointMixin[ffront_stages.DSLProgramDef]):
                 with embedded_context.update(offset_provider=offset_provider):
                     with embedded_program_call_context(self, args, offset_provider, kwargs):
                         self.definition_stage.definition(*args, **kwargs)
+
+
+def _weak_scalar_to_declared(value: Any, declared: ts.TypeSpec) -> Any:
+    """
+    Convert a plain Python ``float``/``int`` to the declared scalar dtype (NumPy NEP 50 style).
+
+    Only exact ``float``/``int`` are weak: NumPy scalars (``np.float64`` is a ``float`` subclass),
+    ``bool`` and fields keep the strict type check. ``int`` is accepted for float parameters,
+    ``float`` is not accepted for int parameters; an out-of-range ``int`` raises.
+    """
+    if not isinstance(declared, ts.ScalarType) or declared.shape is not None:
+        return value
+    if (type(value) is float and type_info.is_floating_point(declared)) or (
+        type(value) is int and (type_info.is_floating_point(declared) or type_info.is_integral_scalar(declared))
+    ):
+        return type_translation.as_dtype(declared).scalar_type(value)
+    return value
 
 
 @typing.overload
